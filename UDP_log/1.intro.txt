@@ -1,0 +1,95 @@
+UDP Log Collection with Logstash, Elasticsearch, Kibana, and Kong
+
+1. Overview
+
+- Kong → API Gateway that can generate logs (access logs, error logs, request/response data).
+- Logstash → Ingests UDP logs, parses and transforms them.
+- Elasticsearch → Stores logs for querying and analysis.
+- Kibana → Visualizes logs via dashboards and search.
+
+-----------------------------------------------------------------------------------------
+
+2. Flow
+- Kong emits logs (via UDP logging plugin).
+- Logstash listens on a UDP port and receives logs.
+- Logstash filters/structures logs (JSON parsing, grok patterns).
+- Logs are shipped to Elasticsearch.
+- Kibana queries Elasticsearch for dashboards and insights.
+
+-----------------------------------------------------------------------------------------
+
+3. Key Benefits
+- Real-time log streaming from Kong to ELK stack.
+- Centralized monitoring of all API requests.
+- Search and filter by service, route, consumer, or status code.
+- Helps in debugging, performance tuning, and security audits.
+
+-----------------------------------------------------------------------------------------
+
+4. Kong Setup
+
+Enable Kong’s UDP Log Plugin:
+
+curl -i -X POST http://localhost:8001/plugins \
+  --data "name=udp-log" \
+  --data "config.host=127.0.0.1" \
+  --data "config.port=5000"
+
+
+config.host: where Logstash is running.
+config.port: UDP port Logstash listens on.
+
+-----------------------------------------------------------------------------------------
+
+5. Logstash Configuration
+
+Create logstash.conf:
+
+input {
+  udp {
+    port => 5000
+    codec => json
+  }
+}
+
+filter {
+  # Example: parse Kong request/response logs
+  mutate {
+    add_field => { "service" => "kong-gateway" }
+  }
+}
+
+output {
+  elasticsearch {
+    hosts => ["http://localhost:9200"]
+    index => "kong-logs-%{+YYYY.MM.dd}"
+  }
+  stdout { codec => rubydebug }
+}
+
+
+UDP input plugin listens on port 5000.
+
+Logs parsed as JSON (since Kong emits structured logs).
+
+Sent to Elasticsearch with daily index pattern.
+
+-----------------------------------------------------------------------------------------
+
+
+5. Elasticsearch
+
+Stores logs in indices (kong-logs-*).
+Can scale horizontally for large traffic volumes.
+
+--------------------------------------------------------------------------------------
+
+6. Kibana
+- Configure index pattern: kong-logs-*.
+- Build dashboards:
+    - Request count over time.
+    - API latency distribution.
+    - Error rate (4xx/5xx).
+    - Top consumers/services.
+
+--------------------------------------------------------------------------------------

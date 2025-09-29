@@ -1,0 +1,32 @@
+# 4. Create .gitignore file
+@"
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Kong specific
+kong.conf
+kong.yml.backup
+
+# Docker
+docker-compose.override.yml
+
+# Logs
+logs/
+*.log
+
+# Database
+*.db
+*.sqlite
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+"@ | Out-File -FilePath .gitignore -Encoding utf8
