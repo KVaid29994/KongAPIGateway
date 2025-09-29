@@ -1,0 +1,231 @@
+I'll help you create a demo app using Kong Gateway and OpenAI API key. Here are the steps:
+
+## Prerequisites
+- Docker and Docker Compose installed
+- OpenAI API key
+- Basic knowledge of APIs and HTTP requests
+
+## Step-by-Step Guide
+
+### 1. **Set Up Kong Gateway**
+
+Create a `docker-compose.yml` file:
+
+```yaml
+version: '3.8'
+
+services:
+  kong-database:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: kong
+      POSTGRES_DB: kong
+      POSTGRES_PASSWORD: kong
+    ports:
+      - "5432:5432"
+    volumes:
+      - kong-data:/var/lib/postgresql/data
+
+  kong-bootstrap:
+    image: kong:3.4
+    command: kong migrations bootstrap
+    environment:
+      KONG_DATABASE: postgres
+      KONG_PG_HOST: kong-database
+      KONG_PG_USER: kong
+      KONG_PG_PASSWORD: kong
+    depends_on:
+      - kong-database
+
+  kong:
+    image: kong:3.4
+    environment:
+      KONG_DATABASE: postgres
+      KONG_PG_HOST: kong-database
+      KONG_PG_USER: kong
+      KONG_PG_PASSWORD: kong
+      KONG_PROXY_ACCESS_LOG: /dev/stdout
+      KONG_ADMIN_ACCESS_LOG: /dev/stdout
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_LISTEN: 0.0.0.0:8001
+    ports:
+      - "8000:8000"  # Proxy
+      - "8001:8001"  # Admin API
+    depends_on:
+      - kong-database
+      - kong-bootstrap
+
+volumes:
+  kong-data:
+```
+
+Start Kong:
+```bash
+docker-compose up -d
+```
+
+### 2. **Configure Kong to Proxy OpenAI API**
+
+Add OpenAI as a service:
+```bash
+curl -i -X POST http://localhost:8001/services \
+  --data name=openai-service \
+  --data url=https://api.openai.com
+```
+
+Create a route:
+```bash
+curl -i -X POST http://localhost:8001/services/openai-service/routes \
+  --data 'paths[]=/openai' \
+  --data name=openai-route
+```
+
+### 3. **Add API Key Authentication Plugin**
+
+Configure the key-auth plugin:
+```bash
+curl -i -X POST http://localhost:8001/services/openai-service/plugins \
+  --data name=key-auth \
+  --data config.key_names[]=apikey
+```
+
+Create a consumer:
+```bash
+curl -i -X POST http://localhost:8001/consumers \
+  --data username=demo-user
+```
+
+Add API key to consumer:
+```bash
+curl -i -X POST http://localhost:8001/consumers/demo-user/key-auth \
+  --data key=my-demo-key-123
+```
+
+### 4. **Add Request Transformer for OpenAI**
+
+Add the request transformer plugin to inject your OpenAI API key:
+```bash
+curl -i -X POST http://localhost:8001/services/openai-service/plugins \
+  --data name=request-transformer \
+  --data config.add.headers[]=Authorization:Bearer YOUR_OPENAI_API_KEY
+```
+
+Replace `YOUR_OPENAI_API_KEY` with your actual OpenAI API key.
+
+### 5. **Create a Simple Demo Client App**
+
+Create an `index.html` file:
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kong + OpenAI Demo</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 50px auto;
+            padding: 20px;
+        }
+        textarea {
+            width: 100%;
+            height: 100px;
+            margin: 10px 0;
+        }
+        button {
+            background: #007bff;
+            color: white;
+            padding: 10px 20px;
+            border: none;
+            cursor: pointer;
+        }
+        #response {
+            margin-top: 20px;
+            padding: 15px;
+            background: #f5f5f5;
+            border-radius: 5px;
+        }
+    </style>
+</head>
+<body>
+    <h1>Kong Gateway + OpenAI Demo</h1>
+    <textarea id="prompt" placeholder="Enter your prompt here..."></textarea>
+    <button onclick="sendRequest()">Send to OpenAI</button>
+    <div id="response"></div>
+
+    <script>
+        async function sendRequest() {
+            const prompt = document.getElementById('prompt').value;
+            const responseDiv = document.getElementById('response');
+            
+            responseDiv.innerHTML = 'Loading...';
+            
+            try {
+                const response = await fetch('http://localhost:8000/openai/v1/chat/completions', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'apikey': 'my-demo-key-123'
+                    },
+                    body: JSON.stringify({
+                        model: 'gpt-3.5-turbo',
+                        messages: [{
+                            role: 'user',
+                            content: prompt
+                        }]
+                    })
+                });
+                
+                const data = await response.json();
+                responseDiv.innerHTML = `<strong>Response:</strong><br>${data.choices[0].message.content}`;
+            } catch (error) {
+                responseDiv.innerHTML = `<strong>Error:</strong> ${error.message}`;
+            }
+        }
+    </script>
+</body>
+</html>
+```
+
+### 6. **Test Your Setup**
+
+You can also test using curl:
+```bash
+curl -i -X POST http://localhost:8000/openai/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "apikey: my-demo-key-123" \
+  -d '{
+    "model": "gpt-3.5-turbo",
+    "messages": [{"role": "user", "content": "Hello!"}]
+  }'
+```
+
+### 7. **Additional Kong Features (Optional)**
+
+**Rate Limiting:**
+```bash
+curl -i -X POST http://localhost:8001/services/openai-service/plugins \
+  --data name=rate-limiting \
+  --data config.minute=10
+```
+
+**Logging:**
+```bash
+curl -i -X POST http://localhost:8001/services/openai-service/plugins \
+  --data name=file-log \
+  --data config.path=/tmp/kong-logs.txt
+```
+
+## Benefits of This Setup
+
+- **Security**: Your OpenAI API key is hidden from clients
+- **Rate Limiting**: Control API usage
+- **Authentication**: Manage who can access your API
+- **Monitoring**: Track all requests through Kong
+- **Flexibility**: Easy to add more plugins and features
+
+This demo gives you a working Kong Gateway setup that proxies OpenAI API requests with authentication and transforms requests to include your OpenAI API key securely!

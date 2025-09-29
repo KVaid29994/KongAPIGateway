@@ -1,0 +1,1052 @@
+================================================================================
+                    KONG CUSTOM PLUGINS USING LUA - COMPLETE GUIDE
+================================================================================
+
+TABLE OF CONTENTS
+-----------------
+1. Introduction to Kong Plugins
+2. Plugin Architecture
+3. Plugin Development Basics
+4. Plugin File Structure
+5. Handler Functions
+6. Schema Definition
+7. Plugin Configuration
+8. Access Control Example
+9. Rate Limiting Example
+10. Request/Response Transformation
+11. Custom Authentication Plugin
+12. Testing Plugins
+13. Debugging Tips
+14. Deployment
+15. Best Practices
+
+================================================================================
+1. INTRODUCTION TO KONG PLUGINS
+================================================================================
+
+Kong plugins are Lua modules that execute during the request/response lifecycle.
+They can modify requests, responses, or perform actions like authentication,
+logging, rate limiting, etc.
+
+WHY LUA?
+- Lightweight and fast
+- Integrates seamlessly with OpenResty/NGINX
+- Easy to learn syntax
+- Kong's core is built on Lua
+
+PLUGIN EXECUTION ORDER:
+1. Certificate Phase
+2. Rewrite Phase
+3. Access Phase (most common for auth/validation)
+4. Header Filter Phase
+5. Body Filter Phase
+6. Log Phase
+
+================================================================================
+2. PLUGIN ARCHITECTURE
+================================================================================
+
+CORE COMPONENTS:
+1. handler.lua - Contains the plugin logic
+2. schema.lua - Defines plugin configuration
+3. migrations/ - Database migrations (if needed)
+4. daos.lua - Custom database entities (optional)
+
+PLUGIN PRIORITY:
+- Each plugin has a priority number
+- Higher priority = executes earlier
+- Default priority ranges: 1000-100000
+
+EXAMPLE PRIORITIES:
+- ip-restriction: 3000
+- rate-limiting: 901
+- key-auth: 1003
+- jwt: 1005
+- request-transformer: 801
+- response-transformer: 800
+
+================================================================================
+3. PLUGIN DEVELOPMENT BASICS
+================================================================================
+
+MINIMUM REQUIREMENTS:
+- Kong Gateway 2.x or higher
+- Lua 5.1 or LuaJIT knowledge
+- Understanding of NGINX request lifecycle
+- Docker (for testing)
+
+DEVELOPMENT ENVIRONMENT SETUP:
+1. Install Kong locally or use Docker
+2. Create plugin directory structure
+3. Set KONG_PLUGINS environment variable
+4. Reload Kong after changes
+
+PLUGIN DIRECTORY STRUCTURE:
+kong/plugins/
+└── my-custom-plugin/
+    ├── handler.lua
+    ├── schema.lua
+    └── migrations/
+        ├── 000_base.lua
+        └── 001_add_field.lua
+
+================================================================================
+4. PLUGIN FILE STRUCTURE
+================================================================================
+
+HANDLER.LUA - Basic Template:
+------------------------------
+local MyPlugin = {}
+
+MyPlugin.PRIORITY = 1000
+MyPlugin.VERSION = "1.0.0"
+
+function MyPlugin:init_worker()
+  -- Executed when worker process starts
+  kong.log.info("My Plugin initialized")
+end
+
+function MyPlugin:access(conf)
+  -- Main plugin logic executed during request
+  kong.log.info("My Plugin executing access phase")
+end
+
+function MyPlugin:header_filter(conf)
+  -- Modify response headers
+  kong.response.set_header("X-Custom-Header", "MyValue")
+end
+
+function MyPlugin:body_filter(conf)
+  -- Modify response body
+end
+
+function MyPlugin:log(conf)
+  -- Logging after request completes
+  kong.log.info("Request completed")
+end
+
+return MyPlugin
+
+
+SCHEMA.LUA - Basic Template:
+-----------------------------
+local typedefs = require "kong.db.schema.typedefs"
+
+return {
+  name = "my-custom-plugin",
+  fields = {
+    {
+      config = {
+        type = "record",
+        fields = {
+          { api_key_header = { type = "string", default = "X-API-Key" } },
+          { timeout = { type = "number", default = 10000 } },
+          { enabled = { type = "boolean", default = true } },
+        },
+      },
+    },
+  },
+}
+
+================================================================================
+5. HANDLER FUNCTIONS (DETAILED)
+================================================================================
+
+AVAILABLE HANDLER METHODS:
+---------------------------
+
+1. init_worker()
+   - Called when worker process starts
+   - Use for: Loading libraries, initializing connections
+   - Example:
+     function MyPlugin:init_worker()
+       local redis = require "resty.redis"
+       self.redis = redis:new()
+     end
+
+2. certificate()
+   - SSL/TLS certificate handling phase
+   - Use for: Dynamic certificate selection
+   - Runs before request parsing
+
+3. rewrite()
+   - URL rewriting phase
+   - Use for: URL transformations
+   - Runs before access phase
+
+4. access()
+   - Most commonly used phase
+   - Use for: Authentication, authorization, rate limiting
+   - Example:
+     function MyPlugin:access(conf)
+       local api_key = kong.request.get_header(conf.api_key_header)
+       if not api_key then
+         return kong.response.exit(401, { message = "Unauthorized" })
+       end
+     end
+
+5. response()
+   - Executed before header_filter
+   - Use for: Early response manipulation
+   - Kong 3.0+
+
+6. header_filter()
+   - Modify response headers
+   - Example:
+     function MyPlugin:header_filter(conf)
+       kong.response.set_header("X-Request-ID", kong.request.get_request_id())
+     end
+
+7. body_filter()
+   - Modify response body in chunks
+   - Example:
+     function MyPlugin:body_filter(conf)
+       local body = kong.response.get_body()
+       local modified = string.gsub(body, "old", "new")
+       kong.response.set_body(modified)
+     end
+
+8. log()
+   - Final phase, executed after response sent
+   - Use for: Logging, analytics, cleanup
+   - Example:
+     function MyPlugin:log(conf)
+       kong.log.info("Status: ", kong.response.get_status())
+     end
+
+================================================================================
+6. SCHEMA DEFINITION
+================================================================================
+
+FIELD TYPES:
+------------
+- string: Text values
+- number: Numeric values
+- boolean: true/false
+- integer: Whole numbers
+- array: List of values
+- record: Nested object
+- map: Key-value pairs
+- set: Unique values
+
+VALIDATORS:
+-----------
+- required: Field must be present
+- default: Default value if not provided
+- between: Numeric range
+- one_of: Enumerated values
+- match: Regex pattern
+- len_min/len_max: String length
+- custom: Custom validation function
+
+EXAMPLE SCHEMA WITH VALIDATORS:
+-------------------------------
+return {
+  name = "advanced-plugin",
+  fields = {
+    {
+      config = {
+        type = "record",
+        fields = {
+          {
+            api_key = {
+              type = "string",
+              required = true,
+              len_min = 32,
+              len_max = 64,
+            },
+          },
+          {
+            timeout = {
+              type = "number",
+              default = 5000,
+              between = { 1000, 30000 },
+            },
+          },
+          {
+            log_level = {
+              type = "string",
+              default = "info",
+              one_of = { "debug", "info", "warn", "error" },
+            },
+          },
+          {
+            allowed_ips = {
+              type = "array",
+              elements = { type = "string" },
+              default = {},
+            },
+          },
+          {
+            headers = {
+              type = "map",
+              keys = { type = "string" },
+              values = { type = "string" },
+              default = {},
+            },
+          },
+        },
+      },
+    },
+  },
+}
+
+================================================================================
+7. PLUGIN CONFIGURATION
+================================================================================
+
+KONG PDK (Plugin Development Kit):
+-----------------------------------
+Kong provides a PDK with useful functions:
+
+REQUEST FUNCTIONS:
+- kong.request.get_method()
+- kong.request.get_path()
+- kong.request.get_query()
+- kong.request.get_header(name)
+- kong.request.get_headers()
+- kong.request.get_body()
+- kong.request.get_scheme()
+- kong.request.get_host()
+- kong.request.get_port()
+
+RESPONSE FUNCTIONS:
+- kong.response.exit(status, body, headers)
+- kong.response.set_status(status)
+- kong.response.set_header(name, value)
+- kong.response.add_header(name, value)
+- kong.response.clear_header(name)
+- kong.response.get_status()
+- kong.response.get_header(name)
+
+SERVICE FUNCTIONS:
+- kong.service.request.set_header(name, value)
+- kong.service.request.set_method(method)
+- kong.service.request.set_path(path)
+- kong.service.request.set_query(args)
+- kong.service.response.get_status()
+
+LOGGING:
+- kong.log.debug(message)
+- kong.log.info(message)
+- kong.log.warn(message)
+- kong.log.err(message)
+
+UTILITIES:
+- kong.ip.is_trusted(ip)
+- kong.client.get_forwarded_ip()
+- kong.client.get_forwarded_port()
+- kong.node.get_id()
+- kong.node.get_hostname()
+
+================================================================================
+8. ACCESS CONTROL EXAMPLE
+================================================================================
+
+SIMPLE IP WHITELIST PLUGIN:
+----------------------------
+
+-- handler.lua
+local IPWhitelist = {
+  PRIORITY = 3000,
+  VERSION = "1.0.0",
+}
+
+function IPWhitelist:access(conf)
+  local client_ip = kong.client.get_forwarded_ip()
+  
+  -- Check if IP is in whitelist
+  local is_allowed = false
+  for _, allowed_ip in ipairs(conf.allowed_ips) do
+    if client_ip == allowed_ip then
+      is_allowed = true
+      break
+    end
+  end
+  
+  if not is_allowed then
+    kong.log.warn("Blocked request from IP: ", client_ip)
+    return kong.response.exit(403, {
+      message = "Your IP is not allowed to access this resource"
+    })
+  end
+  
+  kong.log.info("Allowed request from IP: ", client_ip)
+end
+
+return IPWhitelist
+
+
+-- schema.lua
+return {
+  name = "ip-whitelist",
+  fields = {
+    {
+      config = {
+        type = "record",
+        fields = {
+          {
+            allowed_ips = {
+              type = "array",
+              required = true,
+              elements = { type = "string" },
+              default = {},
+            },
+          },
+        },
+      },
+    },
+  },
+}
+
+USAGE:
+curl -X POST http://localhost:8001/services/my-service/plugins \
+  --data "name=ip-whitelist" \
+  --data "config.allowed_ips=192.168.1.1" \
+  --data "config.allowed_ips=10.0.0.1"
+
+================================================================================
+9. RATE LIMITING EXAMPLE
+================================================================================
+
+SIMPLE RATE LIMITER:
+--------------------
+
+-- handler.lua
+local RateLimiter = {
+  PRIORITY = 900,
+  VERSION = "1.0.0",
+}
+
+local rate_limit_store = {}
+
+function RateLimiter:access(conf)
+  local identifier = kong.client.get_forwarded_ip()
+  local current_time = os.time()
+  local window = conf.window_size
+  local limit = conf.limit
+  
+  -- Initialize or get existing counter
+  if not rate_limit_store[identifier] then
+    rate_limit_store[identifier] = {
+      count = 0,
+      reset_time = current_time + window
+    }
+  end
+  
+  local store = rate_limit_store[identifier]
+  
+  -- Reset counter if window expired
+  if current_time >= store.reset_time then
+    store.count = 0
+    store.reset_time = current_time + window
+  end
+  
+  -- Increment counter
+  store.count = store.count + 1
+  
+  -- Set rate limit headers
+  kong.response.set_header("X-RateLimit-Limit", limit)
+  kong.response.set_header("X-RateLimit-Remaining", math.max(0, limit - store.count))
+  kong.response.set_header("X-RateLimit-Reset", store.reset_time)
+  
+  -- Check if limit exceeded
+  if store.count > limit then
+    return kong.response.exit(429, {
+      message = "Rate limit exceeded. Try again later."
+    })
+  end
+end
+
+return RateLimiter
+
+
+-- schema.lua
+return {
+  name = "simple-rate-limiter",
+  fields = {
+    {
+      config = {
+        type = "record",
+        fields = {
+          {
+            limit = {
+              type = "number",
+              required = true,
+              default = 100,
+              between = { 1, 1000000 },
+            },
+          },
+          {
+            window_size = {
+              type = "number",
+              required = true,
+              default = 60,
+              between = { 1, 3600 },
+            },
+          },
+        },
+      },
+    },
+  },
+}
+
+================================================================================
+10. REQUEST/RESPONSE TRANSFORMATION
+================================================================================
+
+ADD CUSTOM HEADERS TO REQUEST:
+-------------------------------
+
+-- handler.lua
+local HeaderTransformer = {
+  PRIORITY = 800,
+  VERSION = "1.0.0",
+}
+
+function HeaderTransformer:access(conf)
+  -- Add request headers
+  for header_name, header_value in pairs(conf.add_headers) do
+    kong.service.request.set_header(header_name, header_value)
+  end
+  
+  -- Remove request headers
+  for _, header_name in ipairs(conf.remove_headers) do
+    kong.service.request.clear_header(header_name)
+  end
+end
+
+function HeaderTransformer:header_filter(conf)
+  -- Add response headers
+  for header_name, header_value in pairs(conf.add_response_headers) do
+    kong.response.set_header(header_name, header_value)
+  end
+  
+  -- Add timestamp header
+  kong.response.set_header("X-Response-Time", os.date("%Y-%m-%d %H:%M:%S"))
+end
+
+return HeaderTransformer
+
+
+BODY TRANSFORMATION:
+--------------------
+
+function BodyTransformer:body_filter(conf)
+  local ctx = kong.ctx.plugin
+  local chunk, eof = ngx.arg[1], ngx.arg[2]
+  
+  ctx.rt_body_chunks = ctx.rt_body_chunks or {}
+  ctx.rt_body_chunk_number = ctx.rt_body_chunk_number or 1
+  
+  if eof then
+    local body = table.concat(ctx.rt_body_chunks)
+    local json_body = cjson.decode(body)
+    
+    -- Modify JSON
+    json_body.modified = true
+    json_body.timestamp = os.time()
+    
+    local new_body = cjson.encode(json_body)
+    ngx.arg[1] = new_body
+  else
+    ctx.rt_body_chunks[ctx.rt_body_chunk_number] = chunk
+    ctx.rt_body_chunk_number = ctx.rt_body_chunk_number + 1
+    ngx.arg[1] = nil
+  end
+end
+
+================================================================================
+11. CUSTOM AUTHENTICATION PLUGIN
+================================================================================
+
+BEARER TOKEN AUTHENTICATION:
+-----------------------------
+
+-- handler.lua
+local BearerAuth = {
+  PRIORITY = 1005,
+  VERSION = "1.0.0",
+}
+
+function BearerAuth:access(conf)
+  local auth_header = kong.request.get_header("Authorization")
+  
+  if not auth_header then
+    return kong.response.exit(401, {
+      message = "Missing Authorization header"
+    })
+  end
+  
+  -- Extract bearer token
+  local token = auth_header:match("^Bearer%s+(.+)$")
+  
+  if not token then
+    return kong.response.exit(401, {
+      message = "Invalid Authorization header format"
+    })
+  end
+  
+  -- Validate token (simplified - use database in production)
+  local valid_tokens = conf.valid_tokens or {}
+  local is_valid = false
+  
+  for _, valid_token in ipairs(valid_tokens) do
+    if token == valid_token then
+      is_valid = true
+      break
+    end
+  end
+  
+  if not is_valid then
+    return kong.response.exit(401, {
+      message = "Invalid token"
+    })
+  end
+  
+  -- Set authenticated user context
+  kong.ctx.shared.authenticated_user = token
+  kong.log.info("User authenticated with token: ", token)
+end
+
+function BearerAuth:header_filter(conf)
+  -- Add authentication info to response
+  kong.response.set_header("X-Authenticated", "true")
+end
+
+return BearerAuth
+
+
+-- schema.lua
+return {
+  name = "bearer-auth",
+  fields = {
+    {
+      config = {
+        type = "record",
+        fields = {
+          {
+            valid_tokens = {
+              type = "array",
+              required = true,
+              elements = { type = "string" },
+              default = {},
+            },
+          },
+          {
+            anonymous = {
+              type = "string",
+              default = nil,
+            },
+          },
+        },
+      },
+    },
+  },
+}
+
+================================================================================
+12. TESTING PLUGINS
+================================================================================
+
+UNIT TESTING WITH BUSTED:
+--------------------------
+
+Install Busted:
+luarocks install busted
+
+Create test file: spec/my-plugin_spec.lua
+
+local PLUGIN_NAME = "my-plugin"
+local plugin = require("kong.plugins." .. PLUGIN_NAME .. ".handler")
+
+describe(PLUGIN_NAME .. ": (handler)", function()
+  
+  local old_ngx = _G.ngx
+  local handler
+  
+  lazy_setup(function()
+    handler = plugin()
+  end)
+  
+  before_each(function()
+    -- Mock ngx
+    _G.ngx = {
+      req = {
+        get_headers = function() return {} end,
+      },
+      ctx = {},
+    }
+  end)
+  
+  after_each(function()
+    _G.ngx = old_ngx
+  end)
+  
+  describe("access()", function()
+    it("blocks request without API key", function()
+      local conf = { api_key_header = "X-API-Key" }
+      assert.has_error(function()
+        handler:access(conf)
+      end)
+    end)
+  end)
+  
+end)
+
+Run tests:
+busted spec/
+
+
+INTEGRATION TESTING WITH PONGO:
+--------------------------------
+
+Install Pongo:
+git clone https://github.com/Kong/kong-pongo.git
+PATH=$PATH:~/.local/bin
+
+Initialize:
+pongo init
+
+Run tests:
+pongo run
+
+Create integration test:
+spec/integration/my-plugin_spec.lua
+
+local helpers = require "spec.helpers"
+
+describe("my-plugin integration tests", function()
+  local client
+  
+  setup(function()
+    local bp = helpers.get_db_utils()
+    
+    local route = bp.routes:insert({
+      hosts = { "test.com" },
+    })
+    
+    bp.plugins:insert {
+      name = "my-plugin",
+      route = { id = route.id },
+      config = {},
+    }
+    
+    assert(helpers.start_kong())
+  end)
+  
+  teardown(function()
+    helpers.stop_kong()
+  end)
+  
+  before_each(function()
+    client = helpers.proxy_client()
+  end)
+  
+  after_each(function()
+    if client then
+      client:close()
+    end
+  end)
+  
+  it("should add custom header", function()
+    local res = assert(client:send {
+      method = "GET",
+      path = "/",
+      headers = {
+        host = "test.com",
+      }
+    })
+    
+    assert.res_status(200, res)
+    assert.equal("MyValue", res.headers["X-Custom-Header"])
+  end)
+  
+end)
+
+================================================================================
+13. DEBUGGING TIPS
+================================================================================
+
+LOGGING:
+--------
+-- Add debug logs liberally
+kong.log.debug("Variable value: ", kong.log.inspect(variable))
+
+-- Log full request
+kong.log.debug("Method: ", kong.request.get_method())
+kong.log.debug("Path: ", kong.request.get_path())
+kong.log.debug("Headers: ", kong.log.inspect(kong.request.get_headers()))
+
+-- Log plugin configuration
+kong.log.debug("Plugin config: ", kong.log.inspect(conf))
+
+
+VIEW LOGS:
+----------
+Docker:
+docker logs kong-gateway -f
+
+Local:
+tail -f /usr/local/kong/logs/error.log
+
+
+COMMON ISSUES:
+--------------
+1. Plugin not loading:
+   - Check KONG_PLUGINS environment variable
+   - Verify plugin name in schema matches handler
+   - Restart Kong after changes
+
+2. Syntax errors:
+   - Use luacheck: luacheck handler.lua
+   - Check for missing 'end' statements
+   - Validate schema syntax
+
+3. Performance issues:
+   - Avoid blocking operations in access phase
+   - Use ngx.timer for async operations
+   - Cache expensive computations
+
+4. Context issues:
+   - Use kong.ctx.shared for cross-plugin data
+   - Use kong.ctx.plugin for plugin-specific data
+   - Don't modify global state
+
+
+ENABLE DEBUG MODE:
+------------------
+KONG_LOG_LEVEL=debug kong start
+
+
+USE NGROK FOR TESTING:
+----------------------
+ngrok http 8000
+
+Test webhook integrations and external API calls
+
+================================================================================
+14. DEPLOYMENT
+================================================================================
+
+PLUGIN DEPLOYMENT OPTIONS:
+---------------------------
+
+1. CUSTOM KONG IMAGE (Recommended for Production):
+   
+   Dockerfile:
+   FROM kong:3.5
+   
+   USER root
+   COPY kong/plugins/my-plugin /usr/local/share/lua/5.1/kong/plugins/my-plugin
+   USER kong
+   
+   ENV KONG_PLUGINS=bundled,my-plugin
+
+   Build and push:
+   docker build -t mycompany/kong:latest .
+   docker push mycompany/kong:latest
+
+
+2. VOLUME MOUNT (Development):
+   
+   docker-compose.yml:
+   services:
+     kong:
+       image: kong:3.5
+       volumes:
+         - ./kong/plugins:/usr/local/share/lua/5.1/kong/plugins
+       environment:
+         KONG_PLUGINS: bundled,my-plugin
+
+
+3. LUAROCKS (Package Manager):
+   
+   Create rockspec:
+   my-plugin-1.0.0-1.rockspec
+   
+   package = "my-plugin"
+   version = "1.0.0-1"
+   source = {
+      url = "git://github.com/username/my-plugin",
+      tag = "v1.0.0"
+   }
+   dependencies = {
+      "lua >= 5.1"
+   }
+   build = {
+      type = "builtin",
+      modules = {
+         ["kong.plugins.my-plugin.handler"] = "kong/plugins/my-plugin/handler.lua",
+         ["kong.plugins.my-plugin.schema"] = "kong/plugins/my-plugin/schema.lua",
+      }
+   }
+   
+   Install:
+   luarocks install my-plugin
+
+
+4. KUBERNETES WITH HELM:
+   
+   values.yaml:
+   plugins:
+     configMaps:
+     - name: my-plugin
+       pluginName: my-plugin
+   
+   env:
+     plugins: bundled,my-plugin
+
+
+ENABLE PLUGIN:
+--------------
+# Globally
+curl -X POST http://localhost:8001/plugins \
+  --data "name=my-plugin" \
+  --data "config.key=value"
+
+# On specific service
+curl -X POST http://localhost:8001/services/{service}/plugins \
+  --data "name=my-plugin"
+
+# On specific route
+curl -X POST http://localhost:8001/routes/{route}/plugins \
+  --data "name=my-plugin"
+
+# On consumer
+curl -X POST http://localhost:8001/consumers/{consumer}/plugins \
+  --data "name=my-plugin"
+
+================================================================================
+15. BEST PRACTICES
+================================================================================
+
+CODE QUALITY:
+-------------
+1. Follow Kong's coding standards
+2. Use local variables for performance
+3. Avoid global variables
+4. Cache frequently used values
+5. Use proper error handling with pcall
+6. Document your code with comments
+7. Use meaningful variable names
+
+EXAMPLE:
+local function validate_token(token, valid_tokens)
+  for _, valid_token in ipairs(valid_tokens) do
+    if token == valid_token then
+      return true
+    end
+  end
+  return false
+end
+
+
+PERFORMANCE:
+------------
+1. Minimize database queries
+2. Use caching (kong.cache, shared dict)
+3. Avoid blocking operations in access phase
+4. Use ngx.timer.at for async operations
+5. Profile your plugin with OpenResty SystemTap toolkit
+
+EXAMPLE CACHING:
+local cache_key = "plugin:token:" .. token
+local cache_value, err = kong.cache:get(
+  cache_key,
+  { ttl = 300 },
+  validate_token_from_db,
+  token
+)
+
+
+SECURITY:
+---------
+1. Validate all input
+2. Sanitize user data
+3. Use parameterized queries for database
+4. Don't log sensitive information
+5. Follow principle of least privilege
+6. Rate limit expensive operations
+
+EXAMPLE INPUT VALIDATION:
+if type(conf.timeout) ~= "number" or conf.timeout < 0 then
+  return nil, "timeout must be a positive number"
+end
+
+
+ERROR HANDLING:
+---------------
+1. Always use pcall for risky operations
+2. Provide meaningful error messages
+3. Log errors appropriately
+4. Fail gracefully
+5. Don't expose internal errors to clients
+
+EXAMPLE:
+local ok, err = pcall(function()
+  -- Risky operation
+  external_api_call()
+end)
+
+if not ok then
+  kong.log.err("External API failed: ", err)
+  return kong.response.exit(500, {
+    message = "Internal server error"
+  })
+end
+
+
+DOCUMENTATION:
+--------------
+1. Document configuration options
+2. Provide usage examples
+3. Include troubleshooting guide
+4. Document dependencies
+5. Maintain changelog
+
+TESTING:
+--------
+1. Write unit tests for all functions
+2. Include integration tests
+3. Test error scenarios
+4. Test with various Kong versions
+5. Automate testing in CI/CD
+
+
+VERSIONING:
+-----------
+1. Follow semantic versioning (MAJOR.MINOR.PATCH)
+2. Update VERSION in handler
+3. Document breaking changes
+4. Provide migration guides
+5. Tag releases in Git
+
+================================================================================
+USEFUL RESOURCES
+================================================================================
+
+Official Documentation:
+- https://docs.konghq.com/gateway/latest/plugin-development/
+- https://docs.konghq.com/gateway/latest/pdk/
+
+Plugin Development Kit (PDK):
+- https://docs.konghq.com/gateway/latest/pdk/
+
+Example Plugins:
+- https://github.com/Kong/kong/tree/master/kong/plugins
+
+Community Plugins:
+- https://github.com/Kong/kong-plugin
+
+Lua Resources:
+- https://www.lua.org/manual/5.1/
+- https://openresty.org/en/
+
+Testing:
+- https://github.com/Kong/kong-pongo
+- https://github.com/Olivine-Labs/busted
+
+================================================================================
+END OF NOTES
+================================================================================
